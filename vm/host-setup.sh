@@ -31,6 +31,11 @@ if [ "$(printf '%s\n' 4.9 "$version" | sort -V | head -1)" != 4.9 ]; then
   exit 1
 fi
 
+# The sandbox firewall uses nftables `reject` and `ct state` rules. A container in a rootless
+# user namespace cannot load their kernel modules, so load them on the host, now and at boot.
+printf 'nft_reject_inet\nnft_ct\n' | sudo tee /etc/modules-load.d/bobos-nftables.conf >/dev/null
+sudo systemctl restart systemd-modules-load.service
+
 # Bob OS limits the CPU of sandboxes and image builds. systemd gives rootless users only the
 # memory and pids cgroup controllers, so delegate cpu too. A user manager gets the change when it
 # starts, so restart this user's one. That stops the user's containers. If Bob OS is already
