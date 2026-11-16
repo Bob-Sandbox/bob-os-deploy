@@ -31,6 +31,22 @@ if [ "$(printf '%s\n' 4.9 "$version" | sort -V | head -1)" != 4.9 ]; then
   exit 1
 fi
 
+# Bob OS limits the CPU of sandboxes and image builds. systemd gives rootless users only the
+# memory and pids cgroup controllers, so delegate cpu too. A user manager gets the change when it
+# starts, so restart this user's one. That stops the user's containers. If Bob OS is already
+# deployed, start it again afterwards: the start that the restart triggers can race the cleanup
+# of the stopped containers and fail.
+delegate=/etc/systemd/system/user@.service.d/delegate.conf
+if ! grep -qs '^Delegate=.*\bcpu\b' "$delegate"; then
+  sudo mkdir -p "$(dirname "$delegate")"
+  printf '[Service]\nDelegate=cpu cpuset io memory pids\n' | sudo tee "$delegate" >/dev/null
+  sudo systemctl daemon-reload
+  sudo systemctl restart "user@$(id -u).service"
+  if [ -f "$HOME/.config/systemd/user/bobos.service" ]; then
+    systemctl --user restart bobos.service
+  fi
+fi
+
 systemctl --user enable --now podman.socket
 sudo loginctl enable-linger "$USER"
 
