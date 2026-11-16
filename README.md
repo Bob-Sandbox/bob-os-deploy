@@ -1,146 +1,201 @@
-# Bob OS on Oracle Cloud
+# Bob OS deploy
 
-This repository deploys [Bob OS](https://github.com/Bob-Sandbox/bob-os) on one free Oracle Cloud VM, to test it in a setting like production. The VM is an Always Free Ampere A1 instance (2 Arm cores, 12 GB of memory) with Oracle Linux 9 and rootless Podman. Bob OS publishes its images for arm64, so they run on it as they are.
+These scripts run [Bob OS](https://github.com/Bob-Sandbox/bob-os) on one Linux VM in any cloud, so you can test it in a setting like production. At the end, Bob OS runs on the VM with rootless Podman, and the `bobos` CLI on your Mac is logged in to it.
 
-The scripts follow the [Bob OS deployment guide](https://github.com/Bob-Sandbox/bob-os/blob/main/docs/operate/deploy.md). The API stays on `127.0.0.1` of the VM, and you reach it from your Mac through an SSH tunnel, so no port other than SSH is open.
+We do this in two parts. Part 1 deploys Bob OS and connects your Mac through an SSH tunnel. Part 2, optional, serves Bob OS over HTTPS, so you and others connect without a tunnel.
+
+The scripts follow the [Bob OS deployment guide](https://github.com/Bob-Sandbox/bob-os/blob/main/docs/operate/deploy.md), which explains each setting.
+
+## How it fits together
+
+Bob OS listens only on `127.0.0.1:7700` of the VM. The CLI reaches it through an SSH tunnel (Part 1) or through Caddy, a web server that adds HTTPS (Part 2). For each session turn, the Bob OS server starts a sandbox container through the Podman socket of the VM's user.
+
+```mermaid
+flowchart LR
+  cli["bobos CLI<br/>(your Mac)"] -- "SSH tunnel (Part 1)" --> api
+  cli -- "HTTPS :443 (Part 2)" --> caddy["Caddy"] --> api
+  subgraph vm["VM: rootless Podman"]
+    api["Bob OS server<br/>127.0.0.1:7700"] --> pg["Postgres"]
+    api -- "Podman socket" --> sbx["Sandbox<br/>(one per turn)"]
+  end
+```
 
 | File | Where it runs | What it does |
 |---|---|---|
-| `ship.sh` | Your Mac | Downloads a release bundle, checks its checksum, and copies it with the two VM scripts to the VM |
-| `vm/host-setup.sh` | The VM, once | Installs Podman and podman-compose, starts the Podman socket, turns on linger |
-| `vm/deploy.sh` | The VM | Creates the settings and secrets on the first run, starts Bob OS, installs a unit that starts it at boot, runs `bobos-admin doctor`. Run it again with a new version to upgrade |
-| `vm/tls.sh` | The VM, optional | Serves Bob OS over HTTPS with Caddy and a Let's Encrypt certificate, so clients connect without a tunnel |
+| `ship.sh` | Your Mac | Downloads a release, checks its checksum, and copies it with the VM scripts to the VM |
+| `vm/host-setup.sh` | The VM, once | Installs Podman and podman-compose, starts the Podman socket, keeps containers running after logout |
+| `vm/deploy.sh` | The VM | Creates the settings and secrets on the first run, starts Bob OS and runs `bobos-admin doctor`. Run it again to upgrade |
+| `vm/tls.sh` | The VM, Part 2 | Serves Bob OS over HTTPS with Caddy and a Let's Encrypt certificate |
 
 ## What you need
 
-- An Oracle Cloud account. Sign up at [oracle.com/cloud/free](https://www.oracle.com/cloud/free/). The **home region** is permanent and is the only region where Always Free VMs run, so pick one near you with several availability domains.
-- On your Mac: `gh` signed in with access to `Bob-Sandbox/bob-os`, Node 22 or later, and an SSH key (`cat ~/.ssh/id_ed25519.pub`).
-- A classic GitHub token with the `read:packages` scope, for the private images.
+- **A VM** with:
+  - AlmaLinux 9, Rocky Linux 9 or Oracle Linux 9, on x86_64 or arm64.
+  - 2 vCPUs, 8 GB of memory (4 GB works for a light test) and a 30 GB disk.
+  - A public IP address, with SSH (port 22) open from your IP.
+  - Your SSH public key (`~/.ssh/id_ed25519.pub`) added when you create it. On AWS, import it as a key pair and pick it at launch.
+- **On your Mac:** `gh` signed in with access to the `Bob-Sandbox` organization, and Node 22 or later.
+- **A GitHub token** (classic) with only the `read:packages` scope, for the private images.
 
-## 1. Create the VM
-
-In the Oracle console, go to **Compute > Instances > Create instance** and set:
-
-- **Image:** Oracle Linux 9.
-- **Shape:** Ampere, `VM.Standard.A1.Flex`, 2 OCPUs and 12 GB of memory.
-- **Networking:** keep **Assign a public IPv4 address** on.
-- **SSH keys:** paste your public key.
-
-Leave the boot volume at its default size. When the instance shows **Running**, copy its public IP address.
-
-If creation fails with "out of host capacity", pick another availability domain or try again later.
-
-## 2. Copy the release to the VM
-
-On your Mac, from this repository:
+Get this repository on your Mac:
 
 ```bash
-./ship.sh <vm-ip>
+gh repo clone Bob-Sandbox/bob-os-deploy && cd bob-os-deploy
 ```
 
-It copies the latest release. To pick one, add the version: `./ship.sh <vm-ip> 0.5.0`.
+### Choose a VM
 
-## 3. Deploy on the VM
+| Provider | VM | Cost | SSH user |
+|---|---|---|---|
+| AWS, new account | `m7i-flex.large` (2 vCPUs, 8 GB), the "AlmaLinux OS 9" image from the AMI catalog | Covered by the $100 sign-up credit, about $76 a month after | `ec2-user` |
+| Oracle Cloud | `VM.Standard.A1.Flex` (2 Arm cores, 12 GB), Oracle Linux 9 | Always Free | `opc` |
+| Any VPS, such as OVHcloud | 4 cores, 8 GB, AlmaLinux 9 or Rocky Linux 9 | From about $9 a month | Depends on the image |
 
-Log in with SSH. Use a real login, not `sudo su`, because the user's systemd needs it:
+Oracle's free Arm capacity is often sold out ("Out of host capacity"). Oracle may also reclaim a free VM that stays idle for 7 days.
+
+The examples below use an AWS VM at `203.0.113.10` with the user `ec2-user`. Replace both with your VM's values.
+
+## Part 1: Deploy Bob OS
+
+### Copy the release to the VM
+
+On your Mac, in this repository, copy the latest release and the VM scripts. `BOBOS_VM_USER` is the SSH user, and defaults to `opc`:
 
 ```bash
-ssh opc@<vm-ip>
+BOBOS_VM_USER=ec2-user ./ship.sh 203.0.113.10
 ```
 
-Prepare the host, once:
+It copies the release bundle, `host-setup.sh`, `deploy.sh` and `tls.sh` to the home folder of the VM user, and prints the next commands with the release version. The examples below use `0.5.0`. To copy a specific version, add it: `./ship.sh 203.0.113.10 0.5.0`.
+
+### Prepare the host
+
+Log in to the VM. Use SSH directly, not `sudo su`, because the user's systemd needs a real login:
+
+```bash
+ssh ec2-user@203.0.113.10
+```
+
+Install Podman and start its socket. Run this once per VM:
 
 ```bash
 ./host-setup.sh
 ```
 
-Sign in to the registry with your GitHub user name. Paste the `read:packages` token as the password:
+It ends with `The host is ready.`
+
+### Sign in to the registry
+
+Sign in with your GitHub user name, and paste the `read:packages` token as the password:
 
 ```bash
 podman login ghcr.io -u <github-user>
 ```
 
-Deploy:
+### Deploy
+
+Start Bob OS. The second argument is the VM's public IP, which sandboxes are then blocked from reaching:
 
 ```bash
-./deploy.sh 0.5.0 <vm-ip>
+./deploy.sh 0.5.0 203.0.113.10
 ```
 
-The first run pulls the images, which takes a few minutes. It ends with `bobos-admin doctor`, where every line starts with `ok`.
+The first run pulls the images, which takes a few minutes. It ends with `bobos-admin doctor`, where every line starts with `ok`. Bob OS also starts again after a reboot.
 
-The settings are in `~/bobos/.env`. Copy `BOBOS_VAULT_KEY` from it to a safe place off the VM: without it, the stored secrets cannot be read, also not from a backup.
+> **Warning:** Copy `BOBOS_VAULT_KEY` from `~/bobos/.env` to a safe place off the VM, such as a password manager. Without it, the stored secrets cannot be read, also not from a backup.
 
-## 4. Connect from your Mac
+### Connect from your Mac
 
-Open a tunnel and leave it running:
-
-```bash
-ssh -N -L 7700:127.0.0.1:7700 opc@<vm-ip>
-```
-
-In a second terminal, install the CLI of the same version and log in. Paste `BOBOS_API_TOKEN` from `~/bobos/.env` on the VM when it asks:
+On your Mac, install the CLI of the same version as the server:
 
 ```bash
 gh release download v0.5.0 --repo Bob-Sandbox/bob-os --pattern 'bobos-0.5.0.tgz'
 npm install -g ./bobos-0.5.0.tgz
-bobos login http://127.0.0.1:7700 --name oracle
 ```
 
-Store your Bob API key, which your sessions use:
+Show the installation token, which `bobos login` asks for:
 
 ```bash
-bobos secrets set BOB_API_KEY --mine
+ssh ec2-user@203.0.113.10 'grep ^BOBOS_API_TOKEN= ~/bobos/.env'
 ```
 
-To test the deployment without Bob calls or credits, set `BOBOS_FAKE_BOB=1` in `~/bobos/.env` on the VM and run `deploy.sh` again.
+If you go on to Part 2, skip the rest of this section and log in over HTTPS there. Otherwise, open a tunnel and leave it running:
 
-## 5. Optional: reach it over HTTPS, without a tunnel
+```bash
+ssh -N -L 7700:127.0.0.1:7700 ec2-user@203.0.113.10
+```
 
-`vm/tls.sh` puts Caddy in front of Bob OS, with a Let's Encrypt certificate. Bob OS stays on `127.0.0.1:7700`, and Caddy serves it on port 443.
+In a second terminal, log in and paste the token. `--name` is the name the CLI gives this server:
 
-1. Give the VM a fixed public IP (an Elastic IP on AWS, a reserved public IP on Oracle), so the name below does not change when the VM restarts.
-2. Open ports 80 and 443 to the internet in the cloud firewall (security group or security list). Let's Encrypt checks port 80 before it issues the certificate.
-3. On the VM, run the script with a name that resolves to the VM. Without a domain, use the IP with dashes under `sslip.io`:
+```bash
+bobos login http://127.0.0.1:7700 --name cloud
+```
 
-   ```bash
-   ./tls.sh 18-116-207-92.sslip.io
-   ```
+## Part 2: Reach it over HTTPS
 
-4. On your Mac, log in with the HTTPS address:
+Caddy serves Bob OS on port 443 with a Let's Encrypt certificate, and renews the certificate by itself. Bob OS stays on `127.0.0.1:7700`.
 
-   ```bash
-   bobos login https://18-116-207-92.sslip.io --name cloud
-   ```
+### Fix the IP and open the ports
 
-`BOBOS_EGRESS_BLOCK` in `~/bobos/.env` must hold the VM's public IP, so that sandboxes cannot reach the proxy. `deploy.sh` sets it on the first run; if the IP changes, change it there and run `deploy.sh` again.
+In your cloud console:
+
+1. Give the VM a fixed public IP: an Elastic IP on AWS, a reserved public IP on Oracle. The HTTPS name depends on it.
+2. Open ports 80 and 443 to the internet in the security group or security list. Let's Encrypt checks port 80 before it issues a certificate.
+
+If the fixed IP differs from the one you deployed with, say `198.51.100.7`, update Bob OS on the VM. This sets the new IP in `BOBOS_EGRESS_BLOCK` and restarts the server:
+
+```bash
+sed -i 's/^BOBOS_EGRESS_BLOCK=.*/BOBOS_EGRESS_BLOCK=198.51.100.7/' ~/bobos/.env && ./deploy.sh 0.5.0 198.51.100.7
+```
+
+Use the new IP in all commands from here on.
+
+### Start Caddy
+
+On the VM, run the script with a name that points to the VM. Without a domain of your own, use the IP with dashes under `sslip.io`, a free DNS service that resolves the name to that IP:
+
+```bash
+./tls.sh 203-0-113-10.sslip.io
+```
+
+It ends with `Bob OS answers on https://203-0-113-10.sslip.io`.
+
+### Log in over HTTPS
+
+On your Mac, log in with the HTTPS address, and paste the installation token:
+
+```bash
+bobos login https://203-0-113-10.sslip.io --name cloud
+```
+
+The API is now open to the internet, and the token is what protects it. Give other people project keys made with `bobos keys create`, never the installation token.
+
+## Check it works
+
+On your Mac, list the agents:
+
+```bash
+bobos agents list
+```
+
+A new installation prints `"agents": []`.
 
 ## Upgrade
 
-Copy the new version and deploy it. `deploy.sh` backs up the database to `~/bobos/backup-<time>.dump` first, keeps `~/bobos/.env`, and switches `~/bobos/current` to the new version:
+Copy the new version and deploy it. `deploy.sh` backs up the database to `~/bobos/backup-<time>.dump` first and keeps `~/bobos/.env`:
 
 ```bash
-./ship.sh <vm-ip> <new-version>
+BOBOS_VM_USER=ec2-user ./ship.sh 203.0.113.10 <new-version>
 ```
 
 ```bash
-./deploy.sh <new-version> <vm-ip>
+./deploy.sh <new-version> 203.0.113.10
 ```
 
-Install the CLI of the new version on your Mac too: the server and the CLI should have the same version.
+Then install the CLI of the new version on your Mac.
 
-## Other clouds
+## Next steps
 
-The scripts also work on an AlmaLinux 9 or Rocky Linux 9 VM at any other provider. Set the SSH user for `ship.sh`, for example `ec2-user` on the AlmaLinux images on AWS:
-
-```bash
-BOBOS_VM_USER=ec2-user ./ship.sh <vm-ip>
-```
-
-On AWS, a new account on the Free plan can run `m7i-flex.large` (2 vCPUs, 8 GB) with its credits. Allow SSH in the security group, and run the rest as above.
-
-## Things to know
-
-- **Idle reclaim.** Oracle may reclaim an Always Free VM when its CPU, network and memory use all stay under 20% for 7 days. A test server that sits unused can disappear.
-- **arm64 only.** An image that a Bob OS environment pulls must also have an arm64 build.
-- **Not real RHEL.** Oracle Linux is a RHEL rebuild with SELinux on, which is close to the RHEL 9 that Bob OS targets, but it is not the same.
-- **TLS.** To let others connect without a tunnel, put a reverse proxy with TLS in front, as in Part 2 of the deployment guide, and open port 443 in the Oracle security list and in `firewalld`.
+- Store your Bob API key, which your sessions use: `bobos secrets set BOB_API_KEY --mine`.
+- Add people and projects: [Projects and members](https://github.com/Bob-Sandbox/bob-os/blob/main/docs/guides/projects-and-members.md).
+- Back up, rotate keys and run maintenance: [bobos-admin](https://github.com/Bob-Sandbox/bob-os/blob/main/docs/operate/admin.md).
+- Learn what the sandbox isolates: [Security](https://github.com/Bob-Sandbox/bob-os/blob/main/docs/security.md).
