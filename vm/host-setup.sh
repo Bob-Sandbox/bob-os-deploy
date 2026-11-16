@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
-# Run once on the Oracle Linux 9 VM, as the user that runs Bob OS (opc), over a real SSH login.
-# Installs Podman and podman-compose, starts the user's Podman socket, and keeps the user's
-# containers running after logout. Safe to run again.
+# Run once on the VM (Oracle Linux 9, AlmaLinux 9 or Rocky Linux 9), as the user that runs
+# Bob OS, over a real SSH login. Installs Podman and podman-compose, starts the user's Podman
+# socket, and keeps the user's containers running after logout. Safe to run again.
 set -euo pipefail
 
 [ "$(id -u)" -ne 0 ] || { echo "Run as the Bob OS user, not as root." >&2; exit 1; }
 
-# podman-compose is in Oracle's developer EPEL repository, not in the base repositories.
-sudo dnf install -y oracle-epel-release-el9
-sudo dnf config-manager --enable ol9_developer_EPEL
+# podman-compose comes from EPEL. Oracle Linux has its own copy, the developer EPEL repository.
+. /etc/os-release
+case "$ID" in
+  ol)
+    sudo dnf install -y oracle-epel-release-el9
+    sudo dnf config-manager --enable ol9_developer_EPEL
+    ;;
+  almalinux | rocky) sudo dnf install -y epel-release ;;
+  *) echo "Unsupported distribution '$ID': use Oracle Linux 9, AlmaLinux 9 or Rocky Linux 9." >&2; exit 1 ;;
+esac
 sudo dnf install -y podman podman-compose openssl
 
 version=$(podman version --format '{{.Client.Version}}')

@@ -107,6 +107,16 @@ Copy the new version and deploy it. `deploy.sh` backs up the database to `~/bobo
 
 Install the CLI of the new version on your Mac too: the server and the CLI should have the same version.
 
+## Other clouds
+
+The scripts also work on an AlmaLinux 9 or Rocky Linux 9 VM at any other provider. Set the SSH user for `ship.sh`, for example `ec2-user` on the AlmaLinux images on AWS:
+
+```bash
+BOBOS_VM_USER=ec2-user ./ship.sh <vm-ip>
+```
+
+On AWS, a new account on the Free plan can run `m7i-flex.large` (2 vCPUs, 8 GB) with its credits. Allow SSH in the security group, and run the rest as above.
+
 ## Things to know
 
 - **Idle reclaim.** Oracle may reclaim an Always Free VM when its CPU, network and memory use all stay under 20% for 7 days. A test server that sits unused can disappear.
