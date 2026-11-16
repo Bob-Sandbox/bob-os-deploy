@@ -21,7 +21,7 @@ gh release download "v$version" --repo Bob-Sandbox/bob-os --dir "$work" \
   --pattern "$bundle" --pattern SHA256SUMS
 (cd "$work" && grep "  $bundle\$" SHA256SUMS | shasum -a 256 -c -)
 
-scp "$work/$bundle" "$here/vm/host-setup.sh" "$here/vm/deploy.sh" "$user@$host:"
+scp "$work/$bundle" "$here/vm/host-setup.sh" "$here/vm/deploy.sh" "$here/vm/tls.sh" "$user@$host:"
 
 cat <<EOF
 

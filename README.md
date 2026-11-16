@@ -9,6 +9,7 @@ The scripts follow the [Bob OS deployment guide](https://github.com/Bob-Sandbox/
 | `ship.sh` | Your Mac | Downloads a release bundle, checks its checksum, and copies it with the two VM scripts to the VM |
 | `vm/host-setup.sh` | The VM, once | Installs Podman and podman-compose, starts the Podman socket, turns on linger |
 | `vm/deploy.sh` | The VM | Creates the settings and secrets on the first run, starts Bob OS, installs a unit that starts it at boot, runs `bobos-admin doctor`. Run it again with a new version to upgrade |
+| `vm/tls.sh` | The VM, optional | Serves Bob OS over HTTPS with Caddy and a Let's Encrypt certificate, so clients connect without a tunnel |
 
 ## What you need
 
@@ -92,6 +93,26 @@ bobos secrets set BOB_API_KEY --mine
 ```
 
 To test the deployment without Bob calls or credits, set `BOBOS_FAKE_BOB=1` in `~/bobos/.env` on the VM and run `deploy.sh` again.
+
+## 5. Optional: reach it over HTTPS, without a tunnel
+
+`vm/tls.sh` puts Caddy in front of Bob OS, with a Let's Encrypt certificate. Bob OS stays on `127.0.0.1:7700`, and Caddy serves it on port 443.
+
+1. Give the VM a fixed public IP (an Elastic IP on AWS, a reserved public IP on Oracle), so the name below does not change when the VM restarts.
+2. Open ports 80 and 443 to the internet in the cloud firewall (security group or security list). Let's Encrypt checks port 80 before it issues the certificate.
+3. On the VM, run the script with a name that resolves to the VM. Without a domain, use the IP with dashes under `sslip.io`:
+
+   ```bash
+   ./tls.sh 18-116-207-92.sslip.io
+   ```
+
+4. On your Mac, log in with the HTTPS address:
+
+   ```bash
+   bobos login https://18-116-207-92.sslip.io --name cloud
+   ```
+
+`BOBOS_EGRESS_BLOCK` in `~/bobos/.env` must hold the VM's public IP, so that sandboxes cannot reach the proxy. `deploy.sh` sets it on the first run; if the IP changes, change it there and run `deploy.sh` again.
 
 ## Upgrade
 
