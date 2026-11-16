@@ -6,6 +6,13 @@ set -euo pipefail
 
 [ "$(id -u)" -ne 0 ] || { echo "Run as the Bob OS user, not as root." >&2; exit 1; }
 
+# Podman first, from the base repositories only: with EPEL enabled, dnf can satisfy Podman's
+# iptables dependency with iptables-legacy, whose kernel module a rootless user cannot load.
+sudo dnf install -y podman openssl
+if rpm -q iptables-legacy >/dev/null; then
+  sudo dnf swap -y iptables-legacy iptables-nft
+fi
+
 # podman-compose comes from EPEL. Oracle Linux has its own copy, the developer EPEL repository.
 . /etc/os-release
 case "$ID" in
@@ -16,7 +23,7 @@ case "$ID" in
   almalinux | rocky) sudo dnf install -y epel-release ;;
   *) echo "Unsupported distribution '$ID': use Oracle Linux 9, AlmaLinux 9 or Rocky Linux 9." >&2; exit 1 ;;
 esac
-sudo dnf install -y podman podman-compose openssl
+sudo dnf install -y podman-compose
 
 version=$(podman version --format '{{.Client.Version}}')
 if [ "$(printf '%s\n' 4.9 "$version" | sort -V | head -1)" != 4.9 ]; then
